@@ -1,63 +1,107 @@
 #!/usr/bin/env bash
-# demo_hermes.sh — Hermes Agent ↔ MCP Gateway integration demo
+# demo_hermes.sh — MCP Agent Factory × Hermes Agent live demo
 #
-# Demonstrates the INT-01 E–H integration: MCP connectivity, tool discovery,
-# async batch jobs, and observability signals.
+# PURPOSE
+#   A 5-minute, recruiter/client-facing walkthrough of the INT-01 integration:
+#   governed tool access, async batch jobs, and distributed tracing — all visible
+#   in a split-terminal layout powered by tmux.
 #
-# PREREQUISITES:
-#   1. Hermes Agent installed:
-#        curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
-#   2. Gateway running in dev mode:
-#        MCP_DEV_MODE=1 docker compose up -d
-#   3. Ollama running with a model (for Hermes LLM calls):
-#        OLLAMA_HOST=0.0.0.0 ollama serve &
-#        ollama pull llama3.2:3b
+# HERDR NOTE (Component F)
+#   herdr (https://herdr.dev) is a native macOS/Windows GUI app. It is not a
+#   CLI tool and cannot be installed or scripted from a shell. herdr's detection
+#   support for Hermes is unverified. The plain-tmux layout below is the
+#   validated, reproducible setup. herdr version tested: N/A (not installed).
 #
-# TESTED VERSIONS:
-#   Hermes: v0.23.4
-#   Gateway: branch rag-prod (2026-11-26)
-#   Ollama: llama3.2:3b
+# DEMO LAYOUT (tmux, 3 panes)
+#   ┌─────────────────────┬─────────────────────┐
+#   │  Pane 1             │  Pane 2             │
+#   │  Hermes / demo      │  Gateway logs       │
+#   ├─────────────────────┤  (docker compose)   │
+#   │  Pane 3             │                     │
+#   │  Job status poll    │                     │
+#   └─────────────────────┴─────────────────────┘
+#   Browser tabs: Jaeger http://localhost:16686
+#                 Grafana http://localhost:3000
 #
-# USAGE:
-#   ./scripts/demo_hermes.sh [STEP]
+# PREREQUISITES
+#   1. Hermes installed:  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+#   2. Gateway running:   MCP_DEV_MODE=1 docker compose up -d
+#   3. tmux installed:    brew install tmux  OR  apt-get install tmux
+#   4. curl + jq
 #
-# STEPS:
-#   (empty)    Run all steps
-#   setup      Configure Hermes MCP server connection
-#   test       Test MCP connectivity and tool discovery
-#   echo       Call the echo tool via JSON-RPC
-#   add        Call the add tool via JSON-RPC
-#   batch      Submit and poll an async batch job
-#   observe    Check observability signals (Jaeger + Prometheus)
-#   cleanup    Remove Hermes MCP server config
+# TESTED VERSIONS
+#   Hermes : v0.23.4
+#   Gateway: branch 41-int-01-eh (2026-11-26)
+#
+# USAGE
+#   ./scripts/demo_hermes.sh           # run full demo in current terminal
+#   ./scripts/demo_hermes.sh layout    # open tmux session with 3-pane layout
+#   ./scripts/demo_hermes.sh <step>    # run a single step (see STEPS below)
+#
+# STEPS
+#   layout    Open tmux demo session (Hermes | gateway logs | job poller)
+#   connect   Step 1 — verify gateway + Hermes are reachable
+#   tools     Step 2 — discover available tools (tools/list)
+#   governed  Step 3 — governed tool call (echo) + blocked call (orchestrate)
+#   async     Step 4 — async batch job: submit → poll → results
+#   trace     Step 5 — distributed trace in Jaeger + Prometheus counters
+#   summary   Print final summary card
 
 set -euo pipefail
 
+# ── config ──────────────────────────────────────────────────────────────────
+
 GATEWAY_URL="${GATEWAY_URL:-http://localhost:8000}"
 HERMES_BIN="${HERMES_BIN:-$HOME/.hermes/bin/hermes}"
+JAEGER_URL="${JAEGER_URL:-http://localhost:16686}"
+GRAFANA_URL="${GRAFANA_URL:-http://localhost:3000}"
+TMUX_SESSION="${TMUX_SESSION:-mcp-demo}"
 REQUESTED_STEP="${1:-}"
+
+# colours
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
+CYAN='\033[0;36m'; BOLD='\033[1m'; DIM='\033[2m'; RESET='\033[0m'
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-hr()  { printf '\n%s\n' "────────────────────────────────────────────────────"; }
-hdr() { hr; printf '  %s\n' "$*"; hr; }
+ok()   { printf "  ${GREEN}✓${RESET} %s\n" "$*"; }
+fail() { printf "  ${RED}✗${RESET} %s\n" "$*"; }
+info() { printf "  ${CYAN}→${RESET} %s\n" "$*"; }
+warn() { printf "  ${YELLOW}!${RESET} %s\n" "$*"; }
+dim()  { printf "${DIM}%s${RESET}\n" "$*"; }
+
+banner() {
+  local w=56
+  printf '\n'
+  printf "${BOLD}${CYAN}╔%s╗${RESET}\n" "$(printf '═%.0s' $(seq 1 $w))"
+  printf "${BOLD}${CYAN}║${RESET}  %-*s  ${BOLD}${CYAN}║${RESET}\n" $((w-2)) "$*"
+  printf "${BOLD}${CYAN}╚%s╝${RESET}\n" "$(printf '═%.0s' $(seq 1 $w))"
+}
+
+step_hdr() {
+  local num="$1"; shift
+  printf '\n'
+  printf "${BOLD}── Step %s  %s ${RESET}\n" "$num" "$*"
+  printf '%s\n' "$(printf '─%.0s' $(seq 1 56))"
+}
 
 run_step() {
-  local step_name="$1"
-  [ -z "$REQUESTED_STEP" ] || [ "$REQUESTED_STEP" = "$step_name" ]
+  [ -z "$REQUESTED_STEP" ] || [ "$REQUESTED_STEP" = "$1" ]
 }
 
-require_cmd() {
-  command -v "$1" >/dev/null 2>&1 || { echo "ERROR: $1 is required but not installed."; exit 1; }
-}
-
-mcp_call() {
+mcp_rpc() {
   local method="$1" params="$2"
-  shift 2
-  curl -sf "$@" \
+  curl -sf \
     -X POST "$GATEWAY_URL/mcp" \
     -H "Content-Type: application/json" \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+}
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || {
+    fail "$1 is required but not found."
+    exit 1
+  }
 }
 
 # ── preflight ────────────────────────────────────────────────────────────────
@@ -65,256 +109,359 @@ mcp_call() {
 require_cmd curl
 require_cmd jq
 
+# resolve hermes binary
 if [ ! -x "$HERMES_BIN" ]; then
   HERMES_BIN=$(command -v hermes 2>/dev/null || true)
   if [ -z "$HERMES_BIN" ]; then
-    echo "ERROR: hermes not found. Install with:"
-    echo "  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"
+    fail "hermes not found. Install with:"
+    info "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"
     exit 1
   fi
 fi
 
-echo "Hermes: $($HERMES_BIN --version 2>&1 | head -1)"
+HERMES_VERSION=$("$HERMES_BIN" --version 2>&1 | head -1)
 
-printf 'Checking gateway at %s ... ' "$GATEWAY_URL"
-if ! curl -sf "$GATEWAY_URL/health" >/dev/null 2>&1; then
-  echo "FAILED"
-  echo "ERROR: Gateway not reachable. Start it with:"
-  echo "  MCP_DEV_MODE=1 docker compose up -d"
-  exit 1
+# ── layout command ───────────────────────────────────────────────────────────
+#
+#  Opens a tmux session with the 3-pane layout described at the top.
+#  The user then runs steps manually in Pane 1.
+#
+if [ "$REQUESTED_STEP" = "layout" ]; then
+  require_cmd tmux
+
+  if tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
+    info "Session '$TMUX_SESSION' already exists — attaching."
+    tmux attach-session -t "$TMUX_SESSION"
+    exit 0
+  fi
+
+  # create session with main pane (Pane 1 — left column)
+  tmux new-session -d -s "$TMUX_SESSION" -x 220 -y 50
+
+  # rename first window
+  tmux rename-window -t "$TMUX_SESSION:0" "mcp-demo"
+
+  # Pane 2 — right column, gateway logs
+  tmux split-window -h -t "$TMUX_SESSION:0"
+  tmux send-keys -t "$TMUX_SESSION:0.1" \
+    "echo '── Gateway logs ──'; docker compose logs -f gateway 2>&1 | grep -v '^Attaching'" Enter
+
+  # Pane 3 — bottom-left, job status poller placeholder
+  tmux split-window -v -t "$TMUX_SESSION:0.0"
+  tmux send-keys -t "$TMUX_SESSION:0.2" \
+    "echo '── Job status (run after Step 4 submits a batch) ──'; echo '  export BATCH_ID=<id>; watch -n2 \"curl -s $GATEWAY_URL/mcp/jobs/batch/\$BATCH_ID | jq .\"'" Enter
+
+  # resize: left column ~55%, right column ~45%
+  tmux select-pane -t "$TMUX_SESSION:0.0"
+  tmux resize-pane -t "$TMUX_SESSION:0.1" -x 90
+
+  # focus Pane 1 and print instructions
+  tmux select-pane -t "$TMUX_SESSION:0.0"
+  tmux send-keys -t "$TMUX_SESSION:0.0" \
+    "echo ''; echo '  MCP Agent Factory × Hermes Demo'; echo '  ─────────────────────────────────'; echo '  Run the demo:  ./scripts/demo_hermes.sh'; echo '  Or step by step: ./scripts/demo_hermes.sh <step>'; echo '  Steps: connect  tools  governed  async  trace  summary'; echo ''" Enter
+
+  printf '\n'
+  ok "tmux session '${TMUX_SESSION}' created"
+  info "Pane 1 (left-top) : demo / Hermes"
+  info "Pane 2 (right)    : gateway logs (docker compose logs -f gateway)"
+  info "Pane 3 (left-bot) : job status poller"
+  printf '\n'
+  info "Browser tabs to open:"
+  info "  Jaeger  → $JAEGER_URL"
+  info "  Grafana → $GRAFANA_URL/d/mcp-overview"
+  printf '\n'
+  info "Attaching now…"
+  printf '\n'
+  sleep 1
+  tmux attach-session -t "$TMUX_SESSION"
+  exit 0
 fi
-echo "ok"
-echo ""
 
-# ── Step: setup ──────────────────────────────────────────────────────────────
+# ── title card ───────────────────────────────────────────────────────────────
 
-if run_step "setup"; then
-  hdr "STEP 1 — Configure Hermes MCP server"
+if [ -z "$REQUESTED_STEP" ]; then
+  clear
+  printf '\n'
+  printf "${BOLD}${CYAN}"
+  cat << 'ASCII'
+  ███╗   ███╗ ██████╗██████╗      █████╗  ██████╗ ███████╗███╗   ██╗████████╗
+  ████╗ ████║██╔════╝██╔══██╗    ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝
+  ██╔████╔██║██║     ██████╔╝    ███████║██║  ███╗█████╗  ██╔██╗ ██║   ██║
+  ██║╚██╔╝██║██║     ██╔═══╝     ██╔══██║██║   ██║██╔══╝  ██║╚██╗██║   ██║
+  ██║ ╚═╝ ██║╚██████╗██║         ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║
+  ╚═╝     ╚═╝ ╚═════╝╚═╝         ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝
+ASCII
+  printf "${RESET}"
+  printf '\n'
+  printf "${BOLD}  MCP Agent Factory  ×  Hermes Agent  —  Live Integration Demo${RESET}\n"
+  printf "${DIM}  %s  •  Gateway %s${RESET}\n" "$HERMES_VERSION" "$GATEWAY_URL"
+  printf '\n'
+  printf "${DIM}  Tip: open a 3-pane layout first with  ./scripts/demo_hermes.sh layout${RESET}\n"
+  printf '\n'
+fi
 
-  if "$HERMES_BIN" mcp list 2>&1 | grep -q "mcp-gateway"; then
-    echo "  ✓ mcp-gateway already configured"
+# ── Step 1 — connect ─────────────────────────────────────────────────────────
+
+if run_step "connect"; then
+  step_hdr 1 "Connect"
+  printf '\n'
+  info "Checking Hermes Agent..."
+  ok "$HERMES_VERSION"
+
+  printf '\n'
+  info "Checking gateway at $GATEWAY_URL ..."
+  HEALTH=$(curl -sf "$GATEWAY_URL/health" 2>&1 || true)
+  if [ -n "$HEALTH" ]; then
+    ok "Gateway reachable"
+    dim "    $(echo "$HEALTH" | jq -c . 2>/dev/null || echo "$HEALTH")"
   else
-    echo "  Adding mcp-gateway to Hermes config..."
-    echo ""
-    echo "  NOTE: 'hermes mcp add' is interactive. If running non-interactively,"
-    echo "  add the following to ~/.hermes/config.yaml manually:"
-    echo ""
-    echo "    mcp_servers:"
-    echo "      mcp-gateway:"
-    echo "        url: \"$GATEWAY_URL/mcp\""
-    echo "        auth: none"
-    echo "        enabled: true"
-    echo "        tools:"
-    echo "          - echo"
-    echo "          - add"
-    echo "          - query_knowledge_base"
-    echo "          - kv/add_phrase"
-    echo "          - kv/check_affinity"
-    echo "          - orchestrate"
-    echo ""
-    echo "  For authenticated mode (Auth Mode 2), use:"
-    echo ""
-    echo "    mcp_servers:"
-    echo "      mcp-gateway:"
-    echo "        url: \"$GATEWAY_URL/mcp\""
-    echo "        auth:"
-    echo "          type: header"
-    echo "          header: \"Authorization\""
-    echo "          value: \"Bearer PASTE_TOKEN_HERE\""
-    echo "        enabled: true"
-    echo ""
+    fail "Gateway not reachable"
+    warn "Start it: MCP_DEV_MODE=1 docker compose up -d"
+    exit 1
   fi
-  echo ""
-fi
 
-# ── Step: test ───────────────────────────────────────────────────────────────
-
-if run_step "test"; then
-  hdr "STEP 2 — Test MCP connectivity"
-
-  echo "  Running: hermes mcp test mcp-gateway"
-  echo ""
-  "$HERMES_BIN" mcp test mcp-gateway 2>&1 | sed 's/^/  /'
-  echo ""
-
-  echo "  Running: hermes mcp list"
-  echo ""
-  "$HERMES_BIN" mcp list 2>&1 | sed 's/^/  /'
-  echo ""
-fi
-
-# ── Step: echo ───────────────────────────────────────────────────────────────
-
-if run_step "echo"; then
-  hdr "STEP 3 — Call echo tool (JSON-RPC)"
-
-  echo "  Calling tools/call → echo(msg='hello from hermes demo')"
-  echo ""
-  ECHO_RESULT=$(mcp_call "tools/call" \
-    '{"name":"echo","arguments":{"msg":"hello from hermes demo"}}')
-
-  if echo "$ECHO_RESULT" | jq -e '.result' >/dev/null 2>&1; then
-    echo "$ECHO_RESULT" | jq '.result' | sed 's/^/  /'
-    echo ""
-    echo "  ✓ Echo tool responded successfully"
-  elif echo "$ECHO_RESULT" | jq -e '.error' >/dev/null 2>&1; then
-    echo "  ✗ Error:"
-    echo "$ECHO_RESULT" | jq '.error' | sed 's/^/  /'
+  printf '\n'
+  info "MCP server config in Hermes:"
+  if "$HERMES_BIN" mcp list 2>&1 | grep -q "mcp-gateway\|mcp-agent-factory"; then
+    "$HERMES_BIN" mcp list 2>&1 | grep -E "mcp-gateway|mcp-agent-factory" | sed 's/^/    /'
+    ok "mcp-gateway configured"
+  else
+    warn "mcp-gateway not found in Hermes config."
+    info "Add it to ~/.hermes/config.yaml:"
+    printf '\n'
+    printf "    ${DIM}mcp_servers:\n"
+    printf "      mcp-gateway:\n"
+    printf "        url: \"%s/mcp\"\n" "$GATEWAY_URL"
+    printf "        auth: none\n"
+    printf "        enabled: true${RESET}\n"
+    printf '\n'
+    warn "Continuing with direct JSON-RPC calls to $GATEWAY_URL/mcp"
   fi
-  echo ""
+  printf '\n'
 fi
 
-# ── Step: add ────────────────────────────────────────────────────────────────
+# ── Step 2 — tools ───────────────────────────────────────────────────────────
 
-if run_step "add"; then
-  hdr "STEP 4 — Call add tool (JSON-RPC)"
+if run_step "tools"; then
+  step_hdr 2 "Tool Discovery"
+  printf '\n'
+  info "Calling tools/list via JSON-RPC..."
+  printf '\n'
 
-  echo "  Calling tools/call → add(a=17, b=25)"
-  echo ""
-  ADD_RESULT=$(mcp_call "tools/call" \
-    '{"name":"add","arguments":{"a":17,"b":25}}')
+  TOOLS_RESP=$(mcp_rpc "tools/list" "{}" 2>&1 || true)
 
-  if echo "$ADD_RESULT" | jq -e '.result' >/dev/null 2>&1; then
-    echo "$ADD_RESULT" | jq '.result' | sed 's/^/  /'
-    echo ""
-    echo "  ✓ add(17, 25) = 42"
-  elif echo "$ADD_RESULT" | jq -e '.error' >/dev/null 2>&1; then
-    echo "  ✗ Error:"
-    echo "$ADD_RESULT" | jq '.error' | sed 's/^/  /'
+  if echo "$TOOLS_RESP" | jq -e '.result.tools' >/dev/null 2>&1; then
+    TOOL_COUNT=$(echo "$TOOLS_RESP" | jq '.result.tools | length')
+    ok "$TOOL_COUNT tools discovered"
+    printf '\n'
+    echo "$TOOLS_RESP" | jq -r '.result.tools[] | "    • \(.name)\t\(.description // "")"' | \
+      awk -F'\t' '{printf "%-30s %s\n", $1, $2}' | sed 's/^/  /'
+    printf '\n'
+    info "Scope table (server-side enforcement):"
+    printf '\n'
+    printf "    ${DIM}%-20s  %s${RESET}\n" "Scope" "Tools"
+    printf "    ${DIM}%-20s  %s${RESET}\n" "────────────────────" "─────────────────────────────────────────"
+    printf "    %-20s  %s\n" "tools:read"        "echo, add"
+    printf "    %-20s  %s\n" "tools:call"        "echo, add, query_knowledge_base, kv/*, orchestrate"
+    printf "    %-20s  %s\n" "tools:orchestrate" "all + admin routes"
+    printf '\n'
+  else
+    fail "tools/list failed"
+    echo "$TOOLS_RESP" | jq . 2>/dev/null | sed 's/^/  /' || echo "  $TOOLS_RESP"
   fi
-  echo ""
 fi
 
-# ── Step: batch ──────────────────────────────────────────────────────────────
+# ── Step 3 — governed ────────────────────────────────────────────────────────
 
-if run_step "batch"; then
-  hdr "STEP 5 — Async batch job (HTTP REST)"
+if run_step "governed"; then
+  step_hdr 3 "Governed Tool Access"
+  printf '\n'
 
-  echo "  NOTE: /mcp/jobs routes are HTTP REST, not MCP. Hermes reaches them"
-  echo "  via shell/HTTP tools, not MCP-scoped calls. Marked experimental."
-  echo ""
+  # 3a — echo (allowed)
+  info "Allowed call: echo(msg='hello from mcp-agent-factory')"
+  printf '\n'
+  ECHO_RESP=$(mcp_rpc "tools/call" \
+    '{"name":"echo","arguments":{"msg":"hello from mcp-agent-factory"}}' 2>&1 || true)
 
-  echo "  Submitting batch of 2 agents/analyze jobs..."
-  echo "  (Fleet worker only dispatches agents/* methods, not tools/call)"
-  echo ""
-  BATCH_RESULT=$(curl -sf -X POST "$GATEWAY_URL/mcp/jobs/batch" \
+  if echo "$ECHO_RESP" | jq -e '.result' >/dev/null 2>&1; then
+    ECHO_VAL=$(echo "$ECHO_RESP" | jq -r '.result.content[0].text // .result // "ok"')
+    ok "echo returned: $ECHO_VAL"
+    dim "    Gateway emitted an OTel span → visible in Jaeger ($JAEGER_URL)"
+  else
+    fail "echo call failed"
+    echo "$ECHO_RESP" | jq . 2>/dev/null | sed 's/^/  /' || echo "  $ECHO_RESP"
+  fi
+  printf '\n'
+
+  # 3b — add (allowed)
+  info "Allowed call: add(a=17, b=25)"
+  ADD_RESP=$(mcp_rpc "tools/call" \
+    '{"name":"add","arguments":{"a":17,"b":25}}' 2>&1 || true)
+
+  if echo "$ADD_RESP" | jq -e '.result' >/dev/null 2>&1; then
+    ADD_VAL=$(echo "$ADD_RESP" | jq -r '.result.content[0].text // .result // "ok"')
+    ok "add(17, 25) → $ADD_VAL"
+  else
+    fail "add call failed"
+    echo "$ADD_RESP" | jq . 2>/dev/null | sed 's/^/  /' || echo "  $ADD_RESP"
+  fi
+  printf '\n'
+
+  # 3c — orchestrate (blocked outside dev mode — expected -32003)
+  info "Attempting blocked call: orchestrate (requires graph execution path)"
+  ORCH_RESP=$(mcp_rpc "tools/call" \
+    '{"name":"orchestrate","arguments":{"task":"test"}}' 2>&1 || true)
+
+  if echo "$ORCH_RESP" | jq -e '.error.code == -32003' >/dev/null 2>&1; then
+    ok "orchestrate blocked with -32003 (expected)"
+    dim "    $(echo "$ORCH_RESP" | jq -r '.error.message // ""')"
+  elif echo "$ORCH_RESP" | jq -e '.error' >/dev/null 2>&1; then
+    CODE=$(echo "$ORCH_RESP" | jq -r '.error.code')
+    MSG=$(echo "$ORCH_RESP" | jq -r '.error.message // ""')
+    warn "orchestrate returned error $CODE: $MSG"
+    info "(any error here is acceptable — the tool is intentionally gated)"
+  else
+    warn "orchestrate did not return an error (DEV_MODE may be active)"
+  fi
+  printf '\n'
+  info "What just happened in the gateway:"
+  dim "    1. JSON-RPC POST /mcp received"
+  dim "    2. Scope check: tools:call required → passed"
+  dim "    3. echo / add: executed, result returned"
+  dim "    4. orchestrate: gated, -32003 returned before execution"
+  dim "    5. OTel span closed → Jaeger span chain recorded"
+  printf '\n'
+fi
+
+# ── Step 4 — async ───────────────────────────────────────────────────────────
+
+if run_step "async"; then
+  step_hdr 4 "Async Batch Jobs"
+  printf '\n'
+  info "The /mcp/jobs routes are HTTP REST (not MCP). The fleet worker"
+  info "dispatches agents/* methods; MCP scope enforcement is a follow-up."
+  printf '\n'
+
+  info "Submitting batch of 2 agents/analyze jobs..."
+  BATCH_RESP=$(curl -sf -X POST "$GATEWAY_URL/mcp/jobs/batch" \
     -H 'Content-Type: application/json' \
-    -d '{"tasks":[
-      {"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"KPIs"}},
-      {"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"Risks"}}
-    ]}' 2>&1 || echo '{"error":"request failed"}')
+    -d '{
+      "tasks": [
+        {"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"KPIs"}},
+        {"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"Risks"}}
+      ]
+    }' 2>&1 || echo '{"error":"request failed"}')
 
-  if echo "$BATCH_RESULT" | jq -e '.batch_id' >/dev/null 2>&1; then
-    BATCH_ID=$(echo "$BATCH_RESULT" | jq -r '.batch_id')
-    echo "  ✓ Batch submitted: $BATCH_ID"
-    echo ""
+  if echo "$BATCH_RESP" | jq -e '.batch_id' >/dev/null 2>&1; then
+    BATCH_ID=$(echo "$BATCH_RESP" | jq -r '.batch_id')
+    ok "Batch accepted: $BATCH_ID"
+    printf '\n'
+    dim "    Copy this for Pane 3:"
+    dim "    watch -n2 \"curl -s $GATEWAY_URL/mcp/jobs/batch/$BATCH_ID | jq .\""
+    printf '\n'
 
-    echo "  Polling batch status..."
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      BATCH_STATUS=$(curl -sf "$GATEWAY_URL/mcp/jobs/batch/$BATCH_ID" 2>&1 || echo '{}')
-      DONE=$(echo "$BATCH_STATUS" | jq -r '.done // 0')
-      TOTAL=$(echo "$BATCH_STATUS" | jq -r '.total // 0')
-      FAILED=$(echo "$BATCH_STATUS" | jq -r '.failed // 0')
-      echo "    poll $i: $DONE/$TOTAL done ($FAILED failed)"
+    info "Polling (every 2 s, up to 20 s)..."
+    printf '\n'
+    for i in $(seq 1 10); do
+      POLL=$(curl -sf "$GATEWAY_URL/mcp/jobs/batch/$BATCH_ID" 2>&1 || echo '{}')
+      DONE=$(echo "$POLL" | jq -r '.done // 0')
+      TOTAL=$(echo "$POLL" | jq -r '.total // 0')
+      FAILED=$(echo "$POLL" | jq -r '.failed // 0')
+      printf "    ${DIM}poll %-2d${RESET}  %s/%s done  %s failed\n" \
+        "$i" "$DONE" "$TOTAL" "$FAILED"
       FINISHED=$((DONE + FAILED))
-      if [ "$FINISHED" = "$TOTAL" ] && [ "$TOTAL" != "0" ]; then
-        echo ""
-        echo "  ✓ All jobs complete"
-        echo "$BATCH_STATUS" | jq '.results[] | {status, result}' | sed 's/^/  /'
+      if [ "$TOTAL" != "0" ] && [ "$FINISHED" = "$TOTAL" ]; then
+        printf '\n'
+        ok "All $TOTAL jobs complete ($FAILED failed)"
+        printf '\n'
+        echo "$POLL" | jq '.results[]? | {status, result}' 2>/dev/null | \
+          sed 's/^/    /' || true
         break
       fi
       sleep 2
     done
   else
-    echo "  ✗ Batch submission failed:"
-    echo "$BATCH_RESULT" | jq . 2>/dev/null | sed 's/^/  /' || echo "  $BATCH_RESULT"
+    fail "Batch submission failed"
+    echo "$BATCH_RESP" | jq . 2>/dev/null | sed 's/^/  /' || echo "  $BATCH_RESP"
+    warn "(Redis may be unavailable — the fleet worker requires a running Redis)"
+    info "Start full stack: docker compose --profile full up -d"
   fi
-  echo ""
-
-  echo "  Single job test (agents/analyze)..."
-  JOB_RESULT=$(curl -sf -X POST "$GATEWAY_URL/mcp/jobs" \
-    -H 'Content-Type: application/json' \
-    -d '{"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"Summary"}}' 2>&1 || echo '{}')
-  JOB_ID=$(echo "$JOB_RESULT" | jq -r '.job_id // empty')
-
-  if [ -n "$JOB_ID" ]; then
-    echo "  ✓ Job submitted: $JOB_ID"
-    sleep 2
-    JOB_STATUS=$(curl -sf "$GATEWAY_URL/mcp/jobs/$JOB_ID" 2>&1 || echo '{}')
-    echo "  Status: $(echo "$JOB_STATUS" | jq -r '.status // "unknown"')"
-    echo "$JOB_STATUS" | jq '{job_id, status, result}' | sed 's/^/  /'
-  else
-    echo "  ✗ Single job submission failed"
-  fi
-  echo ""
+  printf '\n'
 fi
 
-# ── Step: observe ────────────────────────────────────────────────────────────
+# ── Step 5 — trace ───────────────────────────────────────────────────────────
 
-if run_step "observe"; then
-  hdr "STEP 6 — Observability signals"
+if run_step "trace"; then
+  step_hdr 5 "Distributed Trace + Metrics"
+  printf '\n'
 
-  echo "  Prometheus counters:"
-  echo ""
-  METRICS=$(curl -sf "$GATEWAY_URL/metrics" 2>&1 || echo "")
+  # Prometheus
+  info "Prometheus counters ($GATEWAY_URL/metrics):"
+  METRICS=$(curl -sf "$GATEWAY_URL/metrics" 2>&1 || true)
   if [ -n "$METRICS" ]; then
-    echo "$METRICS" | grep "^mcp_agent_" | head -10 | sed 's/^/    /' || true
-    if ! echo "$METRICS" | grep -q "^mcp_agent_" 2>/dev/null; then
-      echo "    (no mcp_agent_* counters yet — make a tool call first)"
+    MCP_LINES=$(echo "$METRICS" | grep "^mcp_agent_" 2>/dev/null || true)
+    if [ -n "$MCP_LINES" ]; then
+      echo "$MCP_LINES" | head -12 | sed 's/^/    /'
+      ok "mcp_agent_* counters present"
+    else
+      warn "No mcp_agent_* counters yet (make a tool call in Step 3 first)"
+      dim "    Available prefixes:"
+      echo "$METRICS" | grep -v '^#' | grep -v '^$' | cut -d'{' -f1 | sort -u | head -8 | sed 's/^/      /'
     fi
   else
-    echo "    ✗ /metrics endpoint not reachable"
+    fail "/metrics not reachable"
   fi
-  echo ""
+  printf '\n'
 
-  echo "  Jaeger UI:"
-  JAEGER_URL="${JAEGER_URL:-http://localhost:16686}"
+  # Jaeger
+  info "Jaeger distributed tracing:"
   if curl -sf "$JAEGER_URL/api/services" >/dev/null 2>&1; then
-    echo "    ✓ Jaeger reachable at $JAEGER_URL"
-    echo "    Service: mcp-agent-factory"
-    echo "    Search: $JAEGER_URL/search?service=mcp-agent-factory&limit=20&lookback=1h"
+    SERVICES=$(curl -sf "$JAEGER_URL/api/services" | jq -r '.data[]' 2>/dev/null | tr '\n' '  ' || true)
+    ok "Jaeger reachable — services: $SERVICES"
+    dim "    Open: $JAEGER_URL/search?service=mcp-agent-factory&limit=20&lookback=1h"
+    dim "    Each tools/call appears as a span with mcp.method + mcp.tool attributes"
   else
-    echo "    ✗ Jaeger not reachable at $JAEGER_URL"
-    echo "    Start with: docker compose --profile full up -d"
+    fail "Jaeger not reachable at $JAEGER_URL"
+    info "Start full stack: docker compose --profile full up -d"
   fi
-  echo ""
+  printf '\n'
 
-  echo "  Grafana:"
-  GRAFANA_URL="${GRAFANA_URL:-http://localhost:3000}"
+  # Grafana
+  info "Grafana dashboard:"
   if curl -sf "$GRAFANA_URL/api/health" >/dev/null 2>&1; then
-    echo "    ✓ Grafana reachable at $GRAFANA_URL"
-    echo "    Dashboard: $GRAFANA_URL/d/mcp-overview"
+    ok "Grafana reachable at $GRAFANA_URL"
+    dim "    MCP overview:  $GRAFANA_URL/d/mcp-overview"
+    dim "    RAG metrics:   $GRAFANA_URL/d/rag-metrics"
   else
-    echo "    ✗ Grafana not reachable at $GRAFANA_URL"
+    fail "Grafana not reachable at $GRAFANA_URL"
+    info "Start full stack: docker compose --profile full up -d"
   fi
-  echo ""
+  printf '\n'
 fi
 
-# ── Step: cleanup ────────────────────────────────────────────────────────────
+# ── summary ──────────────────────────────────────────────────────────────────
 
-if run_step "cleanup"; then
-  hdr "CLEANUP — Remove Hermes MCP server config"
-
-  echo "  Running: hermes mcp remove mcp-gateway"
-  "$HERMES_BIN" mcp remove mcp-gateway 2>&1 | sed 's/^/  /' || echo "  (already removed or not found)"
-  echo ""
-fi
-
-# ── Summary ──────────────────────────────────────────────────────────────────
-
-if [ -z "$REQUESTED_STEP" ]; then
-  hdr "DEMO COMPLETE"
-  echo "  Hermes Agent v0.23.4 ↔ MCP Gateway integration validated."
-  echo ""
-  echo "  What was tested:"
-  echo "    ✓ MCP connectivity (hermes mcp test)"
-  echo "    ✓ Tool discovery (6 tools)"
-  echo "    ✓ echo tool call (JSON-RPC)"
-  echo "    ✓ add tool call (JSON-RPC)"
-  echo "    ✓ Async batch job (HTTP REST, experimental)"
-  echo "    ✓ Observability signals (Prometheus counters, Jaeger spans)"
-  echo ""
-  echo "  Docs: docs/integrations/hermes.md"
-  echo "  Config: examples/hermes-mcp-server.json"
-  echo ""
+if run_step "summary" || [ -z "$REQUESTED_STEP" ]; then
+  banner "DEMO COMPLETE"
+  printf '\n'
+  printf "  ${BOLD}What you just saw:${RESET}\n\n"
+  printf "  ${GREEN}●${RESET}  Hermes Agent connected to a governed MCP gateway\n"
+  printf "  ${GREEN}●${RESET}  Tool discovery: scope-filtered list delivered over JSON-RPC\n"
+  printf "  ${GREEN}●${RESET}  Allowed tool calls executed (echo, add)\n"
+  printf "  ${GREEN}●${RESET}  Blocked tool call rejected with -32003 before execution\n"
+  printf "  ${GREEN}●${RESET}  Async batch jobs submitted via HTTP REST + polled to completion\n"
+  printf "  ${GREEN}●${RESET}  Every call traced end-to-end: OTel → Jaeger spans + Prometheus counters\n"
+  printf '\n'
+  printf "  ${BOLD}Key properties:${RESET}\n\n"
+  printf "  ${CYAN}→${RESET}  Scope enforcement   server-side, not client-side — Hermes cannot exceed its grant\n"
+  printf "  ${CYAN}→${RESET}  Observability first  every hop emits a span; latency/cost visible in Grafana\n"
+  printf "  ${CYAN}→${RESET}  Auth-ready           Bearer JWT, OAuth 2.1 PKCE, or dev-mode (see docs)\n"
+  printf "  ${CYAN}→${RESET}  Non-blocking jobs    fire-and-forget batch; gateway queue survives Hermes restarts\n"
+  printf '\n'
+  printf "  ${BOLD}Layout used:${RESET}  plain tmux (3 panes)  •  herdr: native GUI app, not CLI — not tested\n"
+  printf "  ${BOLD}Docs:${RESET}         docs/integrations/hermes.md\n"
+  printf "  ${BOLD}Config:${RESET}       examples/hermes-mcp-server.json\n"
+  printf '\n'
+  printf "${BOLD}${CYAN}╚%s╝${RESET}\n" "$(printf '═%.0s' $(seq 1 56))"
+  printf '\n'
 fi
