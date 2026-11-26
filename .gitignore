@@ -65,6 +65,8 @@ terraform/terraform.tfstate.*.backup
 # ── Binaries, Installers, & Large Data (Project Specific) ──
 # Prevents large scripts like Miniconda3-latest-Linux-x86_64.sh
 *.sh
+# Prevents large scripts in the scripts folder, but allows small scripts to be committed
+!scripts/*.sh
 *.exe
 *.bin
 *.pkg

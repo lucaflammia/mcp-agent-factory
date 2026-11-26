@@ -454,7 +454,7 @@ The gateway exposes an MCP endpoint at `http://localhost:8000/mcp` compatible wi
 |-----------|--------|-------|
 | A — Connectivity | ✅ | 6 tools discovered in ~5.8 s |
 | B — Auth (client_credentials) | ✅ | Token issued; expired/wrong-aud blocked correctly |
-| B — Auth (PKCE browser flow) | ⚠️ | Server-side correct; Hermes CLI 0.19.0 has no browser flow |
+| B — Auth (PKCE browser flow) | ⚠️ | Server-side correct; Hermes CLI 0.23.4 has no browser flow |
 | C — Tool scoping | ✅ | Gateway-side enforcement; `orchestrate` hidden without admin scope |
 | D — Destructive tool blocking | ✅ | `-32003` returned; tool never executed |
 | E — Async workflow | ✅ | Batch jobs via `/mcp/jobs` REST (experimental; MCP-tool wrapping pending) |
@@ -463,6 +463,7 @@ The gateway exposes an MCP endpoint at `http://localhost:8000/mcp` compatible wi
 | **Regression tests** | ✅ | 11 invariant tests in `tests/test_int01_gateway_hermes.py` |
 
 Configure via `examples/hermes-mcp-server.json`.
+Run the automated demo: `./scripts/demo_hermes.sh` (requires Hermes v0.23.4+).
 See [docs/integrations/hermes.md](docs/integrations/hermes.md) for the full integration guide.
 
 ## Security Notes
@@ -507,6 +508,7 @@ See [docs/integrations/hermes.md](docs/integrations/hermes.md) for the full inte
 - [Query Management](docs/QUERY_MANAGEMENT.md) — rate limiting, quotas, timezone-aware windows, cost-based limiting, and durable audit logs
 - [Hermes Integration Guide](docs/integrations/hermes.md) — INT-01 E–H: async workflow, demo layout, observability, validated use cases
 - [Hermes MCP Server Config](examples/hermes-mcp-server.json) — INT-01 auth modes, scoping, known deviations
+- [Hermes Demo Script](scripts/demo_hermes.sh) — automated end-to-end integration demo (Hermes v0.23.4)
 
 ## License
 

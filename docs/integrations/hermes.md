@@ -1,6 +1,6 @@
 # Hermes Agent → Gateway Integration Guide
 
-**Versions tested:** Hermes 0.19.0 · gateway branch `rag-prod` (2026-11-25)  
+**Versions tested:** Hermes 0.23.4 · gateway branch `rag-prod` (2026-11-26)  
 **Components validated:** INT-01 A–D (connectivity, auth, scoping, destructive-tool blocking) · INT-01 E–H (async workflow, demo layout, observability, this guide)
 
 ---
@@ -30,7 +30,7 @@ http(s)://[gateway]:8000/mcp/jobs ← async batch jobs (HTTP REST, NOT MCP)
 ### Prerequisites
 
 ```bash
-pip install hermes-agent==0.19.0   # or later
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 docker compose up -d               # gateway + auth server + Redis + Jaeger
 ```
 
@@ -44,15 +44,15 @@ MCP_DEV_MODE=1 docker compose up gateway
 
 **Warning:** never use `MCP_DEV_MODE=1` outside local experiments. It bypasses all auth.
 
-Configure Hermes (`~/.config/hermes/mcp_servers.json` or via `hermes mcp add`):
+Configure Hermes (`~/.hermes/config.yaml` or via `hermes mcp add`):
 
-```json
-{
-  "mcp-agent-factory-dev": {
-    "type": "http",
-    "url": "http://localhost:8000/mcp"
-  }
-}
+```yaml
+# In ~/.hermes/config.yaml under mcp_servers:
+mcp_servers:
+  mcp-agent-factory-dev:
+    url: "http://localhost:8000/mcp"
+    auth: none
+    enabled: true
 ```
 
 ### Auth Mode 2 — static Bearer token (validated) ✅
@@ -83,16 +83,16 @@ curl -s -X POST http://localhost:8001/token \
 
 **Step 3:** Add to Hermes config:
 
-```json
-{
-  "mcp-agent-factory-token": {
-    "type": "http",
-    "url": "http://localhost:8000/mcp",
-    "headers": {
-      "Authorization": "Bearer PASTE_TOKEN_HERE"
-    }
-  }
-}
+```yaml
+# In ~/.hermes/config.yaml under mcp_servers:
+mcp_servers:
+  mcp-agent-factory-token:
+    url: "http://localhost:8000/mcp"
+    auth:
+      type: header
+      header: "Authorization"
+      value: "Bearer PASTE_TOKEN_HERE"
+    enabled: true
 ```
 
 **Never commit a file with a real token or secret.** Use placeholders; replace at runtime.
@@ -126,7 +126,7 @@ Hermes calls gateway tools with a scoped Bearer token. The gateway scrubs PII be
 
 ```
 hermes mcp test mcp-agent-factory-token   # connectivity + tools/list
-# → 6 tools discovered, echo round-trip passes (~5800 ms)
+# → 6 tools discovered, echo round-trip passes (~7 s)
 ```
 
 Tool scope enforcement (server-side):
@@ -153,16 +153,16 @@ export TOKEN=$(curl -s -X POST http://localhost:8001/token \
        "client_secret":"CHOOSE_A_SECRET","scope":"tools:call"}' \
   | jq -r .access_token)
 
-# Submit a batch of 3 jobs
+# Submit a batch of 2 analysis jobs
+# NOTE: Fleet worker dispatches agents/* methods only (not tools/call)
 curl -s -X POST http://localhost:8000/mcp/jobs/batch \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"jobs":[
-    {"tool":"echo","params":{"msg":"job-1"}},
-    {"tool":"echo","params":{"msg":"job-2"}},
-    {"tool":"echo","params":{"msg":"job-3"}}
+  -d '{"tasks":[
+    {"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"KPIs"}},
+    {"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"Risks"}}
   ]}' | jq .
-# → {"batch_id": "...", "submitted": 3}
+# → {"batch_id": "...", "total": 2, "done": 0, "failed": 0, "results": [...]}
 ```
 
 **Poll batch status (non-blocking):**
@@ -172,7 +172,7 @@ BATCH_ID=<batch_id from above>
 
 curl -s http://localhost:8000/mcp/jobs/batch/$BATCH_ID \
   -H "Authorization: Bearer $TOKEN" | jq .
-# → {"batch_id":"...","total":3,"done":3,"failed":0,"jobs":[...]}
+# → {"batch_id":"...","total":3,"done":3,"failed":0,"results":[...]}
 ```
 
 **Single job:**
@@ -181,11 +181,11 @@ curl -s http://localhost:8000/mcp/jobs/batch/$BATCH_ID \
 JOB_ID=$(curl -s -X POST http://localhost:8000/mcp/jobs \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"tool":"echo","params":{"msg":"hello"}}' | jq -r .job_id)
+  -d '{"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"Summary"}}' | jq -r .job_id)
 
 curl -s http://localhost:8000/mcp/jobs/$JOB_ID \
   -H "Authorization: Bearer $TOKEN" | jq .
-# → {"job_id":"...","status":"complete","result":{"echo":"hello"}}
+# → {"job_id":"...","status":"done","result":{...}}
 ```
 
 **Behavior when the job backend (Redis) is unavailable:**
@@ -255,7 +255,7 @@ Traces are visible in the browser:
 
 ```
 1. hermes mcp test mcp-agent-factory-token
-   → confirms connectivity + tools/list (~5.8 s)
+   → confirms connectivity + tools/list (~7 s)
 
 2. hermes: "call echo with msg hello"
    → tools/call → pane 2 shows gateway log line + OTel span
@@ -265,8 +265,10 @@ Traces are visible in the browser:
    → pane 2 confirms block log line
 
 4. Submit async batch (from pane 3 or hermes shell tool):
-   curl -X POST http://localhost:8000/mcp/jobs/batch ...
-   Poll: curl http://localhost:8000/mcp/jobs/batch/$BATCH_ID ...
+   curl -X POST http://localhost:8000/mcp/jobs/batch \
+     -H 'Content-Type: application/json' \
+     -d '{"tasks":[{"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"KPIs"}}]}'
+   Poll: curl http://localhost:8000/mcp/jobs/batch/$BATCH_ID
    → pane 3 shows completion
 
 5. Open http://localhost:16686 → find service "mcp-agent-factory"
@@ -333,7 +335,7 @@ curl -s http://localhost:8000/metrics | grep mcp_agent
 |------|--------|
 | `/register` requires caller-supplied `client_id` (not RFC 7591 auto-assign) | Known deviation — follow-up issue |
 | `/token` expects JSON body (not RFC 6749 form-encoded) | Known deviation — follow-up issue |
-| Auth Mode 3 (PKCE) requires Hermes to support RFC 8414 discovery | Experimental — Hermes 0.19.0 has no browser-redirect flow |
+| Auth Mode 3 (PKCE) requires Hermes to support RFC 8414 discovery | Experimental — Hermes 0.23.4 has no browser-redirect flow |
 | `orchestrate` block not wired to LangGraph `interrupt()` HITL resume | Follow-up issue |
 | `/mcp/jobs` routes not exposed as scoped MCP tools | Follow-up issue — async path currently bypasses MCP scope enforcement |
 | herdr detection of Hermes agent state | Unverified — herdr not installed in validated environment |
@@ -343,6 +345,7 @@ curl -s http://localhost:8000/metrics | grep mcp_agent
 
 ## Reference
 
+- [Demo script](../../scripts/demo_hermes.sh) — automated end-to-end integration demo (Hermes v0.23.4)
 - [Hermes MCP Server Config](../../examples/hermes-mcp-server.json) — auth modes, scoping, known deviations
 - [Architecture — Hermes Integration](../architecture.md#hermes-agent--gateway-integration-int-01-ad)
 - [INT-01 A–D validation evidence](../../examples/hermes-mcp-server.json) — `_versions_tested` block
