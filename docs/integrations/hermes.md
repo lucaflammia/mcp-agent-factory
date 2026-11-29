@@ -86,7 +86,7 @@ curl -s -X POST http://localhost:8001/token \
 ```yaml
 # In ~/.hermes/config.yaml under mcp_servers:
 mcp_servers:
-  mcp-agent-factory-token:
+  mcp-gateway:
     url: "http://localhost:8000/mcp"
     auth:
       type: header
@@ -125,7 +125,7 @@ Server-side endpoints are correct (`/.well-known/oauth-authorization-server` ret
 Hermes calls gateway tools with a scoped Bearer token. The gateway scrubs PII before its own LLM calls; tool results returned to Hermes reach Hermes' model provider, which is outside the gateway's control.
 
 ```
-hermes mcp test mcp-agent-factory-token   # connectivity + tools/list
+hermes mcp test mcp-gateway   # connectivity + tools/list
 # → 6 tools discovered, echo round-trip passes (~7 s)
 ```
 
@@ -168,12 +168,17 @@ curl -s -X POST http://localhost:8000/mcp/jobs/batch \
 **Poll batch status (non-blocking):**
 
 ```bash
-BATCH_ID=<batch_id from above>
+# Export the batch_id returned above (replace with your actual value)
+export BATCH_ID="<your-batch-id>"
 
-curl -s http://localhost:8000/mcp/jobs/batch/$BATCH_ID \
+curl -s "http://localhost:8000/mcp/jobs/batch/${BATCH_ID}" \
   -H "Authorization: Bearer $TOKEN" | jq .
-# → {"batch_id":"...","total":3,"done":3,"failed":0,"results":[...]}
+# → {"batch_id":"...","total":2,"done":2,"failed":0,"results":[...]}
 ```
+
+> **Important**: `export BATCH_ID=...` must be on its own line before the `curl` command.
+> Writing `BATCH_ID=value curl ...` as a one-liner does **not** work: bash expands `$BATCH_ID`
+> in the URL *before* the inline assignment takes effect, producing an empty path.
 
 **Single job:**
 
@@ -230,52 +235,175 @@ The `/mcp/jobs` routes are HTTP REST endpoints, separate from the JSON-RPC `/mcp
 
 ---
 
-## Component F — Demo layout (herdr)
+## Component F — Demo layout (herdr + tmux)
 
-**Status:** herdr not installed on the validated environment. Plain-terminal layout documented as the supported setup.
+**herdr version tested:** N/A — herdr (https://herdr.io) is a web-based team dashboard, not a CLI multiplexer. It has no shell binary and cannot be scripted or installed with `brew`/`pip`/`npm`. It is unrelated to terminal pane management.
 
-**herdr detection test result:** not performed — `herdr` binary not found. Hermes detection support in herdr is unverified.
+**Hermes detection support in herdr:** unverified and inapplicable — herdr is a project-management UI, not an agent observer.
 
-**Plain-terminal demo layout (supported):**
+**Validated layout:** plain **tmux**, 3 panes. The demo script automates this:
 
-Open three terminal panes manually:
-
-```
-Pane 1 (Hermes):       hermes chat  # or hermes run <prompt>
-Pane 2 (gateway logs): docker compose logs -f gateway
-Pane 3 (job status):   watch -n 2 'curl -s http://localhost:8000/mcp/jobs/batch/$BATCH_ID \
-                          -H "Authorization: Bearer $TOKEN" | jq .'
+```bash
+./scripts/demo_hermes.sh layout
 ```
 
-Traces are visible in the browser:
-- Jaeger UI: http://localhost:16686
-- Grafana: http://localhost:3000
+This creates a named tmux session `mcp-demo` and attaches to it. If tmux is not installed: `brew install tmux` (macOS) or `apt-get install tmux` (Ubuntu).
 
-**5-minute demo script:**
+---
+
+### Pane layout
 
 ```
-1. hermes mcp test mcp-agent-factory-token
-   → confirms connectivity + tools/list (~7 s)
-
-2. hermes: "call echo with msg hello"
-   → tools/call → pane 2 shows gateway log line + OTel span
-
-3. hermes: "call orchestrate"
-   → returns -32003 (destructive tool blocked, never executed)
-   → pane 2 confirms block log line
-
-4. Submit async batch (from pane 3 or hermes shell tool):
-   curl -X POST http://localhost:8000/mcp/jobs/batch \
-     -H 'Content-Type: application/json' \
-     -d '{"tasks":[{"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"KPIs"}}]}'
-   Poll: curl http://localhost:8000/mcp/jobs/batch/$BATCH_ID
-   → pane 3 shows completion
-
-5. Open http://localhost:16686 → find service "mcp-agent-factory"
-   → inspect span chain for the tool call in step 2
+┌─────────────────────────────┬──────────────────────────────┐
+│  Pane 0 — Hermes (left)     │  Pane 1 — Gateway logs (right│
+│                             │                              │
+│  hermes chat -q "…" -Q      │  docker compose logs -f      │
+│                             │  gateway                     │
+├─────────────────────────────┤                              │
+│  Pane 2 — Job poller        │                              │
+│  (bottom-left)              │                              │
+│  watch -n2 curl …/jobs/…    │                              │
+└─────────────────────────────┴──────────────────────────────┘
 ```
 
-This script runs in a plain terminal. herdr changes only the layout; the demo is not dependent on it.
+### tmux cheat-sheet (during the demo)
+
+| Key | Action |
+|-----|--------|
+| `Ctrl-b →` / `Ctrl-b ←` | Switch between left and right column |
+| `Ctrl-b ↑` / `Ctrl-b ↓` | Switch between top-left and bottom-left pane |
+| `Ctrl-b z` | Zoom current pane to full screen (press again to unzoom) |
+| `Ctrl-b d` | Detach (session stays alive) |
+| `tmux attach -t mcp-demo` | Re-attach to the session from any terminal |
+| `tmux kill-session -t mcp-demo` | Tear down the session when done |
+
+---
+
+### Commands to run in each pane
+
+**Pane 0 — Hermes / demo commands (left top)**
+
+This pane starts with a greeting. Run these commands in sequence during the demo.
+
+> **Why curl instead of `hermes chat`?**  
+> `hermes chat -q "…"` requires LLM inference from the configured provider (Ollama by default).
+> On machines where local inference is slow or the model is not warm, the command hangs
+> indefinitely on a TTY. The commands below send JSON-RPC directly to the gateway, which is
+> what Hermes would do internally anyway — same wire protocol, no LLM latency.
+
+```bash
+# Step 1 — verify connectivity (Hermes CLI, no LLM needed)
+hermes mcp test mcp-gateway
+# → "✓ Connected" + 6 tools listed
+
+# Step 2 — governed tool call (allowed): echo
+curl -s -X POST http://localhost:8000/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"echo","arguments":{"message":"hello from the demo"}}}' \
+  | jq .
+# → {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"hello from the demo"}]}}
+
+# Step 3 — arithmetic tool call: add
+curl -s -X POST http://localhost:8000/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call",
+       "params":{"name":"add","arguments":{"a":17,"b":25}}}' \
+  | jq .
+# → {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"42"}]}}
+
+# Step 4 — submit async batch job
+export TOKEN=$(curl -s -X POST http://localhost:8001/token \
+  -H 'Content-Type: application/json' \
+  -d '{"grant_type":"client_credentials","client_id":"hermes",
+       "client_secret":"CHOOSE_A_SECRET","scope":"tools:call"}' \
+  | jq -r .access_token)
+
+curl -sX POST http://localhost:8000/mcp/jobs/batch \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"tasks":[{"method":"agents/analyze","params":{"pdf_path":"/app/data/samples/finance_q3_2024.pdf","query":"KPIs"}}]}' \
+  | tee /tmp/batch.json | jq .
+
+export BATCH_ID=$(jq -r '.batch_id' /tmp/batch.json)
+```
+
+**Pane 1 — Gateway logs (right)**
+
+Pre-loaded by the layout script:
+
+```bash
+docker compose logs -f gateway
+```
+
+Watch for:
+- `tools/call echo` → `200 OK` + OTel span emitted
+- `tools/call orchestrate` → `403 scope=tools:orchestrate not granted` (Step 3)
+- `agents/analyze` → job accepted, worker log lines
+
+**Pane 2 — Job status poller (bottom left)**
+
+After Step 4 exports `$BATCH_ID`, start polling:
+
+```bash
+# First export the BATCH_ID in this pane (copy from Pane 1 output):
+export BATCH_ID="<paste-id-here>"
+export TOKEN="<paste-token-here>"
+
+watch -n 2 "curl -s http://localhost:8000/mcp/jobs/batch/${BATCH_ID} \
+  -H \"Authorization: Bearer ${TOKEN}\" | jq '{done:.done,total:.total,failed:.failed,results:.results}'"
+```
+
+The `done` counter increments toward `total`. When `done == total` all jobs are complete.
+
+---
+
+### Browser tabs (open before the demo)
+
+| URL | What it shows |
+|-----|---------------|
+| http://localhost:16686 | Jaeger — search service `mcp-agent-factory`, find the span from Step 2 |
+| http://localhost:9090 | Prometheus — query `mcp_agent_input_tokens_total` |
+| http://localhost:3000 | Grafana — MCP Overview dashboard |
+
+---
+
+### 5-minute demo script (narrative)
+
+```
+[00:00] ./scripts/demo_hermes.sh layout
+        → tmux opens, three panes visible
+
+[00:30] Pane 0: hermes mcp test mcp-gateway
+        → Pane 0 prints: ✓ Connected (6 tools discovered)
+        → Pane 1 shows: gateway tools/list log line
+
+[01:00] Pane 0: curl echo tool call (Step 2)
+        → Pane 0 prints: {"result":{"content":[{"type":"text","text":"hello from the demo"}]}}
+        → Pane 1 shows: POST /mcp 200 | tool=echo
+        → Browser (Jaeger): one new span under mcp-agent-factory
+
+[01:45] Pane 0: curl add tool call (Step 3)
+        → Pane 0 prints: {"result":{"content":[{"type":"text","text":"42"}]}}
+        → Pane 1 shows: POST /mcp 200 | tool=add
+        → "17 + 25 = 42 — computed by the gateway, not the LLM"
+
+[03:00] Pane 0: submit async batch curl command (Step 4)
+        → Pane 0 prints: {"batch_id":"...","job_ids":[...]}
+        → export BATCH_ID=...
+
+[03:30] Pane 2: start watch poll
+        → Status cycles queued → running → completed live
+        → "Hermes submitted; it can do other work while waiting"
+
+[04:30] Browser (Jaeger): inspect span chain for echo call
+        Browser (Grafana): show mcp_agent_input_tokens_total rising
+
+[05:00] Done — audience has seen: MCP connectivity, governed tool calls,
+        async non-blocking jobs, and distributed traces
+```
+
+This script runs identically in a plain terminal without tmux. tmux only improves the audience's ability to see cause and effect across panes simultaneously.
 
 ---
 
@@ -338,7 +466,7 @@ curl -s http://localhost:8000/metrics | grep mcp_agent
 | Auth Mode 3 (PKCE) requires Hermes to support RFC 8414 discovery | Experimental — Hermes 0.23.4 has no browser-redirect flow |
 | `orchestrate` block not wired to LangGraph `interrupt()` HITL resume | Follow-up issue |
 | `/mcp/jobs` routes not exposed as scoped MCP tools | Follow-up issue — async path currently bypasses MCP scope enforcement |
-| herdr detection of Hermes agent state | Unverified — herdr not installed in validated environment |
+| herdr detection of Hermes agent state | N/A — herdr is a web UI (herdr.io), not a terminal multiplexer; plain tmux is the validated layout |
 | Cloud Tempo observability | Experimental — depends on cloud deployment (#32) |
 
 ---

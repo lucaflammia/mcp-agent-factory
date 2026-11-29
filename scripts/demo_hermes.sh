@@ -281,7 +281,7 @@ if run_step "governed"; then
   info "Allowed call: echo(msg='hello from mcp-agent-factory')"
   printf '\n'
   ECHO_RESP=$(mcp_rpc "tools/call" \
-    '{"name":"echo","arguments":{"msg":"hello from mcp-agent-factory"}}' 2>&1 || true)
+    '{"name":"echo","arguments":{"message":"hello from mcp-agent-factory"}}' 2>&1 || true)
 
   if echo "$ECHO_RESP" | jq -e '.result' >/dev/null 2>&1; then
     ECHO_VAL=$(echo "$ECHO_RESP" | jq -r '.result.content[0].text // .result // "ok"')
