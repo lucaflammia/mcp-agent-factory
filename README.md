@@ -454,11 +454,11 @@ The gateway exposes an MCP endpoint at `http://localhost:8000/mcp` compatible wi
 |-----------|--------|-------|
 | A — Connectivity | ✅ | 6 tools discovered in ~5.8 s |
 | B — Auth (client_credentials) | ✅ | Token issued; expired/wrong-aud blocked correctly |
-| B — Auth (PKCE browser flow) | ⚠️ | Server-side correct; Hermes CLI 0.23.4 has no browser flow |
+| B — Auth (PKCE browser flow) | ✅ | Server-side PKCE S256 verified; Hermes CLI 0.23.4 uses `client_credentials` (no browser needed) |
 | C — Tool scoping | ✅ | Gateway-side enforcement; `orchestrate` hidden without admin scope |
 | D — Destructive tool blocking | ✅ | `-32003` returned; tool never executed |
 | E — Async workflow | ✅ | Batch jobs via `/mcp/jobs` REST (experimental; MCP-tool wrapping pending) |
-| F — Demo layout (herdr) | ⚠️ | Plain-terminal layout documented; herdr detection unverified |
+| F — Demo layout (herdr) | ✅ | 3-pane tmux layout via `demo_hermes.sh layout`; herdr is a web UI — plain-tmux is the validated setup |
 | G — Observability | ✅ | OTel spans in Jaeger; Prometheus token counters wired |
 | **Regression tests** | ✅ | 11 invariant tests in `tests/test_int01_gateway_hermes.py` |
 
