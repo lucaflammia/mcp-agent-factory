@@ -141,9 +141,10 @@ if [ "$REQUESTED_STEP" = "layout" ]; then
     # ── Rex layout ──────────────────────────────────────────────────────────
     info "Using Rex multiplexer"
 
-    # Create a new Rex session (prints session ID)
-    SESSION_ID=$(rex new 2>/dev/null || true)
-    if [ -z "$SESSION_ID" ]; then
+    # Create a new Rex session ("session:<uuid>" → use label "mcp-demo" to target it)
+    rex new mcp-demo >/dev/null 2>&1 || true
+    SESSION_ID="mcp-demo"
+    if ! rex ls 2>/dev/null | grep -q "mcp-demo"; then
       fail "rex new failed — is the Rex server running? (rex server start)"
       info "Falling back to tmux..."
       USE_REX=false
@@ -152,20 +153,23 @@ if [ "$REQUESTED_STEP" = "layout" ]; then
 
   if $USE_REX; then
     # Pane 2 — split right, gateway logs
-    rex split --right 2>/dev/null || true
-    rex send --submit "echo '── Gateway logs ──'; docker compose logs -f gateway 2>&1 | grep -v '^Attaching'" 2>/dev/null || true
+    rex split -s "$SESSION_ID" --split=right >/dev/null 2>&1 || true
+    rex send -s "$SESSION_ID" "echo '── Gateway logs ──'; docker compose logs -f gateway 2>&1 | grep -v '^Attaching'" >/dev/null 2>&1 || true
+    rex send-key -s "$SESSION_ID" enter >/dev/null 2>&1 || true
 
-    # Focus back to left pane, then split bottom for Pane 3
-    rex focus --left 2>/dev/null || true
-    rex split --down 2>/dev/null || true
-    rex send --submit "echo '── Job status (run after Step 4 submits a batch) ──'; echo '  export BATCH_ID=<id>; watch -n2 \"curl -s $GATEWAY_URL/mcp/jobs/batch/\$BATCH_ID | jq .\"'" 2>/dev/null || true
+    # Focus back to left pane (Pane 1), then split below for Pane 3
+    rex focus -s "$SESSION_ID" left >/dev/null 2>&1 || true
+    rex split -s "$SESSION_ID" --split=below >/dev/null 2>&1 || true
+    rex send -s "$SESSION_ID" "echo '── Job status (run after Step 4 submits a batch) ──'; echo '  export BATCH_ID=<id>; watch -n2 \"curl -s $GATEWAY_URL/mcp/jobs/batch/\$BATCH_ID | jq .\"'" >/dev/null 2>&1 || true
+    rex send-key -s "$SESSION_ID" enter >/dev/null 2>&1 || true
 
     # Focus Pane 1 (top-left) and print instructions
-    rex focus --up 2>/dev/null || true
-    rex send --submit "echo ''; echo '  MCP Agent Factory × Hermes Demo'; echo '  ─────────────────────────────────'; echo '  Run the demo:  ./scripts/demo_hermes.sh'; echo '  Or step by step: ./scripts/demo_hermes.sh <step>'; echo '  Steps: connect  tools  governed  async  trace  summary'; echo ''" 2>/dev/null || true
+    rex focus -s "$SESSION_ID" up >/dev/null 2>&1 || true
+    rex send -s "$SESSION_ID" "echo ''; echo '  MCP Agent Factory × Hermes Demo'; echo '  ─────────────────────────────────'; echo '  Run the demo:  ./scripts/demo_hermes.sh'; echo '  Or step by step: ./scripts/demo_hermes.sh <step>'; echo '  Steps: connect  tools  governed  async  trace  summary'; echo ''" >/dev/null 2>&1 || true
+    rex send-key -s "$SESSION_ID" enter >/dev/null 2>&1 || true
 
     printf '\n'
-    REX_VER=$(rex version 2>/dev/null | head -1 || echo "unknown")
+    REX_VER=$(rex version 2>/dev/null | head -1 | awk '{print $NF}' || echo "unknown")
     ok "Rex session created (rex $REX_VER)"
     info "Pane 1 (left-top) : demo / Hermes"
     info "Pane 2 (right)    : gateway logs (docker compose logs -f gateway)"
