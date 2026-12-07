@@ -4,15 +4,17 @@
 # PURPOSE
 #   A 5-minute, recruiter/client-facing walkthrough of the INT-01 integration:
 #   governed tool access, async batch jobs, and distributed tracing — all visible
-#   in a split-terminal layout powered by tmux.
+#   in a split-terminal layout powered by Rex (primary) or tmux (fallback).
 #
-# HERDR NOTE (Component F)
-#   herdr (https://herdr.dev) is a native macOS/Windows GUI app. It is not a
-#   CLI tool and cannot be installed or scripted from a shell. herdr's detection
-#   support for Hermes is unverified. The plain-tmux layout below is the
-#   validated, reproducible setup. herdr version tested: N/A (not installed).
+# MULTIPLEXER
+#   Primary: Rex (https://superlogical.com/rex) — modern terminal multiplexer
+#     with session persistence and CLI automation.
+#     Linux server: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh
+#     macOS/Windows: download the app from https://superlogical.com/rex
+#   Fallback: tmux — when Rex is not installed.
+#   herdr (herdr.io) is a web UI, not a CLI — it cannot be used here.
 #
-# DEMO LAYOUT (tmux, 3 panes)
+# DEMO LAYOUT (3 panes, identical in Rex and tmux)
 #   ┌─────────────────────┬─────────────────────┐
 #   │  Pane 1             │  Pane 2             │
 #   │  Hermes / demo      │  Gateway logs       │
@@ -26,7 +28,7 @@
 # PREREQUISITES
 #   1. Hermes installed:  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 #   2. Gateway running:   MCP_DEV_MODE=1 docker compose up -d
-#   3. tmux installed:    brew install tmux  OR  apt-get install tmux
+#   3. Rex OR tmux installed (Rex preferred)
 #   4. curl + jq
 #
 # TESTED VERSIONS
@@ -35,11 +37,11 @@
 #
 # USAGE
 #   ./scripts/demo_hermes.sh           # run full demo in current terminal
-#   ./scripts/demo_hermes.sh layout    # open tmux session with 3-pane layout
+#   ./scripts/demo_hermes.sh layout    # open Rex/tmux session with 3-pane layout
 #   ./scripts/demo_hermes.sh <step>    # run a single step (see STEPS below)
 #
 # STEPS
-#   layout    Open tmux demo session (Hermes | gateway logs | job poller)
+#   layout    Open Rex/tmux demo session (Hermes | gateway logs | job poller)
 #   connect   Step 1 — verify gateway + Hermes are reachable
 #   tools     Step 2 — discover available tools (tools/list)
 #   governed  Step 3 — governed tool call (echo) + blocked call (orchestrate)
@@ -121,13 +123,70 @@ fi
 
 HERMES_VERSION=$("$HERMES_BIN" --version 2>&1 | head -1)
 
+# ── multiplexer detection ────────────────────────────────────────────────────
+
+USE_REX=false
+if command -v rex >/dev/null 2>&1; then
+  USE_REX=true
+fi
+
 # ── layout command ───────────────────────────────────────────────────────────
 #
-#  Opens a tmux session with the 3-pane layout described at the top.
+#  Opens a Rex (preferred) or tmux session with the 3-pane layout.
 #  The user then runs steps manually in Pane 1.
 #
 if [ "$REQUESTED_STEP" = "layout" ]; then
+
+  if $USE_REX; then
+    # ── Rex layout ──────────────────────────────────────────────────────────
+    info "Using Rex multiplexer"
+
+    # Create a new Rex session (prints session ID)
+    SESSION_ID=$(rex new 2>/dev/null || true)
+    if [ -z "$SESSION_ID" ]; then
+      fail "rex new failed — is the Rex server running? (rex server start)"
+      info "Falling back to tmux..."
+      USE_REX=false
+    fi
+  fi
+
+  if $USE_REX; then
+    # Pane 2 — split right, gateway logs
+    rex split --right 2>/dev/null || true
+    rex send --submit "echo '── Gateway logs ──'; docker compose logs -f gateway 2>&1 | grep -v '^Attaching'" 2>/dev/null || true
+
+    # Focus back to left pane, then split bottom for Pane 3
+    rex focus --left 2>/dev/null || true
+    rex split --down 2>/dev/null || true
+    rex send --submit "echo '── Job status (run after Step 4 submits a batch) ──'; echo '  export BATCH_ID=<id>; watch -n2 \"curl -s $GATEWAY_URL/mcp/jobs/batch/\$BATCH_ID | jq .\"'" 2>/dev/null || true
+
+    # Focus Pane 1 (top-left) and print instructions
+    rex focus --up 2>/dev/null || true
+    rex send --submit "echo ''; echo '  MCP Agent Factory × Hermes Demo'; echo '  ─────────────────────────────────'; echo '  Run the demo:  ./scripts/demo_hermes.sh'; echo '  Or step by step: ./scripts/demo_hermes.sh <step>'; echo '  Steps: connect  tools  governed  async  trace  summary'; echo ''" 2>/dev/null || true
+
+    printf '\n'
+    REX_VER=$(rex version 2>/dev/null | head -1 || echo "unknown")
+    ok "Rex session created (rex $REX_VER)"
+    info "Pane 1 (left-top) : demo / Hermes"
+    info "Pane 2 (right)    : gateway logs (docker compose logs -f gateway)"
+    info "Pane 3 (left-bot) : job status poller"
+    printf '\n'
+    info "Rex navigation:"
+    info "  Ctrl+Shift+Arrow   switch panes"
+    info "  Ctrl+Shift+Z       zoom pane"
+    info "  rex ls              list sessions"
+    info "  rex kill            end session"
+    printf '\n'
+    info "Browser tabs to open:"
+    info "  Jaeger  → $JAEGER_URL"
+    info "  Grafana → $GRAFANA_URL/d/mcp-overview"
+    printf '\n'
+    exit 0
+  fi
+
+  # ── tmux fallback layout ────────────────────────────────────────────────
   require_cmd tmux
+  info "Rex not found — using tmux fallback"
 
   if tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
     info "Session '$TMUX_SESSION' already exists — attaching."
@@ -135,10 +194,7 @@ if [ "$REQUESTED_STEP" = "layout" ]; then
     exit 0
   fi
 
-  # create session with main pane (Pane 1 — left column)
   tmux new-session -d -s "$TMUX_SESSION" -x 220 -y 50
-
-  # rename first window
   tmux rename-window -t "$TMUX_SESSION:0" "mcp-demo"
 
   # Pane 2 — right column, gateway logs
@@ -151,11 +207,8 @@ if [ "$REQUESTED_STEP" = "layout" ]; then
   tmux send-keys -t "$TMUX_SESSION:0.2" \
     "echo '── Job status (run after Step 4 submits a batch) ──'; echo '  export BATCH_ID=<id>; watch -n2 \"curl -s $GATEWAY_URL/mcp/jobs/batch/\$BATCH_ID | jq .\"'" Enter
 
-  # resize: left column ~55%, right column ~45%
   tmux select-pane -t "$TMUX_SESSION:0.0"
   tmux resize-pane -t "$TMUX_SESSION:0.1" -x 90
-
-  # focus Pane 1 and print instructions
   tmux select-pane -t "$TMUX_SESSION:0.0"
   tmux send-keys -t "$TMUX_SESSION:0.0" \
     "echo ''; echo '  MCP Agent Factory × Hermes Demo'; echo '  ─────────────────────────────────'; echo '  Run the demo:  ./scripts/demo_hermes.sh'; echo '  Or step by step: ./scripts/demo_hermes.sh <step>'; echo '  Steps: connect  tools  governed  async  trace  summary'; echo ''" Enter
@@ -458,7 +511,7 @@ if run_step "summary" || [ -z "$REQUESTED_STEP" ]; then
   printf "  ${CYAN}→${RESET}  Auth-ready           Bearer JWT, OAuth 2.1 PKCE, or dev-mode (see docs)\n"
   printf "  ${CYAN}→${RESET}  Non-blocking jobs    fire-and-forget batch; gateway queue survives Hermes restarts\n"
   printf '\n'
-  printf "  ${BOLD}Layout used:${RESET}  plain tmux (3 panes)  •  herdr: native GUI app, not CLI — not tested\n"
+  printf "  ${BOLD}Layout used:${RESET}  Rex (preferred) or tmux fallback (3 panes)\n"
   printf "  ${BOLD}Docs:${RESET}         docs/integrations/hermes.md\n"
   printf "  ${BOLD}Config:${RESET}       examples/hermes-mcp-server.json\n"
   printf '\n'

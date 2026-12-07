@@ -458,7 +458,7 @@ The gateway exposes an MCP endpoint at `http://localhost:8000/mcp` compatible wi
 | C — Tool scoping | ✅ | Gateway-side enforcement; `orchestrate` hidden without admin scope |
 | D — Destructive tool blocking | ✅ | `-32003` returned; tool never executed |
 | E — Async workflow | ✅ | Batch jobs via `/mcp/jobs` REST (experimental; MCP-tool wrapping pending) |
-| F — Demo layout (herdr) | ✅ | 3-pane tmux layout via `demo_hermes.sh layout`; herdr is a web UI — plain-tmux is the validated setup |
+| F — Demo layout (herdr) | ✅ | 3-pane layout via `demo_hermes.sh layout` (Rex primary, tmux fallback); herdr is a web UI — not applicable |
 | G — Observability | ✅ | OTel spans in Jaeger; Prometheus token counters wired |
 | **Regression tests** | ✅ | 11 invariant tests in `tests/test_int01_gateway_hermes.py` |
 

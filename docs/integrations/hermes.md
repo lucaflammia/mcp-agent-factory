@@ -235,19 +235,39 @@ The `/mcp/jobs` routes are HTTP REST endpoints, separate from the JSON-RPC `/mcp
 
 ---
 
-## Component F — Demo layout (herdr + tmux)
+## Component F — Demo layout (Rex + tmux fallback)
 
-**herdr version tested:** N/A — herdr (https://herdr.io) is a web-based team dashboard, not a CLI multiplexer. It has no shell binary and cannot be scripted or installed with `brew`/`pip`/`npm`. It is unrelated to terminal pane management.
+**herdr finding:** herdr (https://herdr.io) is a web-based team dashboard, not a CLI multiplexer. It has no shell binary and cannot be scripted. Hermes detection: N/A.
 
-**Hermes detection support in herdr:** unverified and inapplicable — herdr is a project-management UI, not an agent observer.
+**Primary layout:** [Rex](https://superlogical.com/rex) — a modern terminal multiplexer with session persistence and CLI automation.
 
-**Validated layout:** plain **tmux**, 3 panes. The demo script automates this:
+**Fallback layout:** tmux — when Rex is not available.
+
+The demo script auto-detects which is installed and uses Rex if available:
 
 ```bash
 ./scripts/demo_hermes.sh layout
 ```
 
-This creates a named tmux session `mcp-demo` and attaches to it. If tmux is not installed: `brew install tmux` (macOS) or `apt-get install tmux` (Ubuntu).
+### Rex installation
+
+| Platform | Install method |
+|----------|----------------|
+| **Linux server** | `curl -fsSL https://pkgs.superlogical.com/rex/install.sh \| sh` then `rex server install` |
+| **macOS** | Download from https://superlogical.com/rex |
+| **Windows** | Download from https://superlogical.com/rex |
+| **iOS/iPad** | App Store |
+
+After install, verify: `rex version`
+
+### tmux fallback installation
+
+```bash
+# macOS
+brew install tmux
+# Ubuntu/Debian
+apt-get install tmux
+```
 
 ---
 
@@ -255,9 +275,9 @@ This creates a named tmux session `mcp-demo` and attaches to it. If tmux is not 
 
 ```
 ┌─────────────────────────────┬──────────────────────────────┐
-│  Pane 0 — Hermes (left)     │  Pane 1 — Gateway logs (right│
-│                             │                              │
-│  hermes chat -q "…" -Q      │  docker compose logs -f      │
+│  Pane 0 — Hermes / demo    │  Pane 1 — Gateway logs       │
+│  (top-left)                 │  (right)                     │
+│  curl JSON-RPC commands     │  docker compose logs -f      │
 │                             │  gateway                     │
 ├─────────────────────────────┤                              │
 │  Pane 2 — Job poller        │                              │
@@ -266,7 +286,20 @@ This creates a named tmux session `mcp-demo` and attaches to it. If tmux is not 
 └─────────────────────────────┴──────────────────────────────┘
 ```
 
-### tmux cheat-sheet (during the demo)
+### Rex cheat-sheet (during the demo)
+
+| Command / Key | Action |
+|---------------|--------|
+| `rex focus --right` | Switch to gateway logs pane |
+| `rex focus --left` | Switch back to demo pane |
+| `rex focus --up` / `--down` | Switch between top-left and bottom-left |
+| `rex zoom` | Zoom current pane to full screen (toggle) |
+| `rex ls` | List all sessions |
+| `rex kill` | End the session |
+| `rex send --submit "cmd"` | Send a command to the focused pane |
+| `Ctrl+Shift+Arrow` | Navigate panes (keyboard shortcut) |
+
+### tmux cheat-sheet (fallback)
 
 | Key | Action |
 |-----|--------|
@@ -372,7 +405,7 @@ The `done` counter increments toward `total`. When `done == total` all jobs are 
 
 ```
 [00:00] ./scripts/demo_hermes.sh layout
-        → tmux opens, three panes visible
+        → Rex (or tmux) opens, three panes visible
 
 [00:30] Pane 0: hermes mcp test mcp-gateway
         → Pane 0 prints: ✓ Connected (6 tools discovered)
@@ -403,7 +436,7 @@ The `done` counter increments toward `total`. When `done == total` all jobs are 
         async non-blocking jobs, and distributed traces
 ```
 
-This script runs identically in a plain terminal without tmux. tmux only improves the audience's ability to see cause and effect across panes simultaneously.
+This script runs identically in a plain terminal without Rex or tmux. The multiplexer only improves the audience's ability to see cause and effect across panes simultaneously.
 
 ---
 
@@ -466,7 +499,7 @@ curl -s http://localhost:8000/metrics | grep mcp_agent
 | Auth Mode 3 (PKCE) requires Hermes to support RFC 8414 discovery | Experimental — Hermes 0.23.4 has no browser-redirect flow |
 | `orchestrate` block not wired to LangGraph `interrupt()` HITL resume | Follow-up issue |
 | `/mcp/jobs` routes not exposed as scoped MCP tools | Follow-up issue — async path currently bypasses MCP scope enforcement |
-| herdr detection of Hermes agent state | N/A — herdr is a web UI (herdr.io), not a terminal multiplexer; plain tmux is the validated layout |
+| herdr detection of Hermes agent state | N/A — herdr is a web UI (herdr.io), not a terminal multiplexer; Rex (primary) and tmux (fallback) are the validated layouts |
 | Cloud Tempo observability | Experimental — depends on cloud deployment (#32) |
 
 ---
