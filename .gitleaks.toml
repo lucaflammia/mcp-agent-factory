@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Historical commits containing test fixtures, documentation examples, and placeholder secrets — all confirmed non-production"
+commits = [
+  "9153c16",  # generic-api-key placeholder in .env.example (sanitized in cd18deb)
+  "ec9336f",  # generic-api-key placeholder in .env.example
+  "6de66b9",  # commented-out Gemini API key placeholder in .env.example
+  "69d6984",  # PII gate test fixtures (fake sk- key + example JWT) in tests/test_m009_s02.py
+  "16bae6d",  # curl -u admin:admin in GSD task summary docs
+  "89c89dc",  # Bearer bad.token.here in GSD workflow summary docs
+]
