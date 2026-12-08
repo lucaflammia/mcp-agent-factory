@@ -4,10 +4,10 @@ useDefault = true
 [allowlist]
 description = "Historical commits containing test fixtures, documentation examples, and placeholder secrets — all confirmed non-production"
 commits = [
-  "9153c16",  # generic-api-key placeholder in .env.example (sanitized in cd18deb)
-  "ec9336f",  # generic-api-key placeholder in .env.example
-  "6de66b9",  # commented-out Gemini API key placeholder in .env.example
-  "69d6984",  # PII gate test fixtures (fake sk- key + example JWT) in tests/test_m009_s02.py
-  "16bae6d",  # curl -u admin:admin in GSD task summary docs
-  "89c89dc",  # Bearer bad.token.here in GSD workflow summary docs
+  "9153c16099d7d7e49dd9090d7eaa5daf4e7956e1",  # generic-api-key placeholder in .env.example (sanitized in cd18deb)
+  "ec9336fd28cda3e9507e0daf113e6cee66d0aab4",  # generic-api-key placeholder in .env.example
+  "6de66b972cc09b345c5ce2cbe22522fe396f36f4",  # commented-out Gemini API key placeholder in .env.example
+  "69d6984a17d32a43b5f1f5991de2ac5d56aeef70",  # PII gate test fixtures (fake sk- key + example JWT) in tests/test_m009_s02.py
+  "16bae6db3fec3fdab5cee8ca3856caa52ed36798",  # curl -u admin:admin in GSD task summary docs
+  "89c89dc4694ae8f622970a3c945cbd26373b6958",  # Bearer bad.token.here in GSD workflow summary docs
 ]
