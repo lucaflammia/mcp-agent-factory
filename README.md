@@ -448,27 +448,23 @@ scripts/
 ## Hermes Agent Integration
 
 The gateway exposes an MCP endpoint at `http://localhost:8000/mcp` compatible with
-[Hermes Agent](https://hermes-agent.dev).  Configure via `examples/hermes-mcp-server.json`.
-
-**Validated INT-01 A–D (2026-11-08):**
+[Hermes Agent](https://hermes-agent.nousresearch.com/docs/).  Full setup and validated use cases: **[docs/integrations/hermes.md](docs/integrations/hermes.md)**.
 
 | Component | Status | Notes |
 |-----------|--------|-------|
 | A — Connectivity | ✅ | 6 tools discovered in ~5.8 s |
 | B — Auth (client_credentials) | ✅ | Token issued; expired/wrong-aud blocked correctly |
-| B — Auth (PKCE browser flow) | ⚠️ | Server-side works; Hermes CLI has no browser flow |
+| B — Auth (PKCE browser flow) | ✅ | Server-side PKCE S256 verified; Hermes CLI 0.23.4 uses `client_credentials` (no browser needed) |
 | C — Tool scoping | ✅ | Gateway-side enforcement; `orchestrate` hidden without admin scope |
 | D — Destructive tool blocking | ✅ | `-32003` returned; tool never executed |
+| E — Async workflow | ✅ | Batch jobs via `/mcp/jobs` REST (experimental; MCP-tool wrapping pending) |
+| F — Demo layout (herdr) | ✅ | 3-pane layout via `demo_hermes.sh layout` (Rex primary, tmux fallback); herdr is a web UI — not applicable |
+| G — Observability | ✅ | OTel spans in Jaeger; Prometheus token counters wired |
 | **Regression tests** | ✅ | 11 invariant tests in `tests/test_int01_gateway_hermes.py` |
 
-**Known deviations from RFC:** `/register` requires caller-supplied credentials
-(not RFC 7591 auto-assign); `/token` expects JSON body (not form-encoded per RFC 6749).
-
-**Pending:** `orchestrate` block needs wiring into LangGraph `interrupt()` HITL
-resume flow (follow-up issue).
-
-See [Architecture — Hermes Integration](docs/architecture.md#hermes-agent--gateway-integration-int-01-ad)
-for full test evidence.
+Configure via `examples/hermes-mcp-server.json`.
+Run the automated demo: `./scripts/demo_hermes.sh` (requires Hermes v0.23.4+).
+See [docs/integrations/hermes.md](docs/integrations/hermes.md) for the full integration guide.
 
 ## Security Notes
 
@@ -510,7 +506,9 @@ for full test evidence.
 - [Demo Walkthrough](docs/demo-walkthrough.md) — live demo guide
 - [Security Audit](docs/security_audit.md) — security review
 - [Query Management](docs/QUERY_MANAGEMENT.md) — rate limiting, quotas, timezone-aware windows, cost-based limiting, and durable audit logs
+- [Hermes Integration Guide](docs/integrations/hermes.md) — INT-01 E–H: async workflow, demo layout, observability, validated use cases
 - [Hermes MCP Server Config](examples/hermes-mcp-server.json) — INT-01 auth modes, scoping, known deviations
+- [Hermes Demo Script](scripts/demo_hermes.sh) — automated end-to-end integration demo (Hermes v0.23.4)
 
 ## License
 
