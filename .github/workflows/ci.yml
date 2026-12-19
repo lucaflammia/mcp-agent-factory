@@ -249,7 +249,16 @@ jobs:
           pip install pip-audit
 
       - name: Audit dependencies
-        run: pip-audit --skip-editable
+        # TODO: remove --ignore-vuln flags when orjson publishes a patched release (>3.13.0)
+        # Tracking: PYSEC-2026-4403..4406 — heap overflow, hash collision, use-after-free in orjson 3.13.0
+        # Transitive via langgraph-checkpoint-redis; no fixed_in release as of 2026-12-19
+        # Ref: CI-DEP-VULN-ORJSON.md, https://osv.dev/vulnerability/PYSEC-2026-4403
+        run: |
+          pip-audit --skip-editable \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
 
       - name: Gitleaks secret scan
         uses: gitleaks/gitleaks-action@v2
